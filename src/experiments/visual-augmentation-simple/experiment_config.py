@@ -13,6 +13,14 @@ from src.common.environments.cartpole.observations import (
     OBSERVATION_DEFAULTS,
     observation_layout,
 )
+from src.common.models.world_model import WorldModel
+
+
+def build_world_model(modality, settings):
+    """Build a world model sized for the experiment's default observations."""
+    if modality == "vector":
+        return WorldModel(modality, settings, hidden_width=310)
+    return WorldModel(modality, settings, hidden_width=24, image_channels=8)
 
 
 def environment_settings(config, *, ood=False):

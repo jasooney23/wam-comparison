@@ -16,6 +16,12 @@ uv run python src/experiments/visual-augmentation-simple/pretrain_world_model.py
 uv run python src/experiments/visual-augmentation-simple/train_agent.py
 ```
 
+Run `uv run python src/experiments/visual-augmentation-simple/inspect_world_models.py`
+to print both architectures and parameter counts. The default configuration
+uses 32×32 images and has 29,146 vector-only and 29,288 vector-plus-image
+world-model parameters. The resized models require new world-model and agent
+checkpoints. Compatible datasets can be reused.
+
 Both training scripts always run vector and combined through the same training
 pathway for each seed. Set WM seeds in `pretrain.seeds` and agent seeds in
 `train.seeds`. The lists may differ, but agent seed N requires both completed
