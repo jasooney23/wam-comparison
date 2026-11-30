@@ -18,9 +18,10 @@ uv run python src/experiments/visual-augmentation-simple/train_agent.py
 
 Run `uv run python src/experiments/visual-augmentation-simple/inspect_world_models.py`
 to print both architectures and parameter counts. The default configuration
-uses 32×32 images and has 29,146 vector-only and 29,288 vector-plus-image
-world-model parameters. The resized models require new world-model and agent
-checkpoints. Compatible datasets can be reused.
+uses 32×32 images and has 3,292 vector-only and 80,528 vector-plus-image
+world-model parameters, matching the architectures in commit `5bc8c55`.
+Checkpoints from the parameter-matched models are incompatible with these
+defaults. Compatible datasets can be reused.
 
 Both training scripts always run vector and combined through the same training
 pathway for each seed. Set WM seeds in `pretrain.seeds` and agent seeds in
@@ -74,7 +75,7 @@ episodes per modality. These checks verify behavior, not training quality.
 - `environment.ood`: shared OOD ranges for both evaluation phases.
 - `world_model`: layer widths for the vector-only and combined world models.
 - `pretrain`: WM seeds, dataset path, ID pair count, epochs, optimizer settings,
-  gradient clipping, batch size, loss weights, and `eval_every` (default 5 epochs).
+  gradient clipping, batch size, loss weights, and `eval_every` (default 10 epochs).
 - `pretrain_eval`: OOD pair count (default 500) and MAE evaluation batch size.
 - `train_eval`: joint evaluation interval in agent episodes, evaluation episode
   count, and WM prediction horizon.
