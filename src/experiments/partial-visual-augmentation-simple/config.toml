@@ -10,6 +10,10 @@ input_cart_vel = false
 input_pole_angle = true
 input_pole_vel = false
 
+[world_model]
+vector = { hidden_width = 388 }
+combined = { hidden_width = 32, image_channels = 8 }
+
 [pretrain]
 seeds = [0, 1, 2]
 max_grad_norm = 1.0

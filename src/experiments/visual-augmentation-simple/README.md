@@ -72,6 +72,7 @@ episodes per modality. These checks verify behavior, not training quality.
 - `environment`: pole mass, episode limit, and CartPole observation settings.
 - `train`: agent seeds, episode count, policy learning rate, and shared ID ranges.
 - `environment.ood`: shared OOD ranges for both evaluation phases.
+- `world_model`: layer widths for the vector-only and combined world models.
 - `pretrain`: WM seeds, dataset path, ID pair count, epochs, optimizer settings,
   gradient clipping, batch size, loss weights, and `eval_every` (default 5 epochs).
 - `pretrain_eval`: OOD pair count (default 500) and MAE evaluation batch size.

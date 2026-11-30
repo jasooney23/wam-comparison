@@ -38,7 +38,7 @@ torch.set_num_threads(1)
 @pytest.mark.parametrize("modality", training.MODALITIES)
 def test_default_world_model_fits_parameter_budget(modality):
     config = settings.load_config(EXPERIMENT / "config.toml", "pretrain")
-    world = settings.build_world_model(modality, config["environment"])
+    world = settings.build_world_model(modality, config)
     assert sum(parameter.numel() for parameter in world.parameters()) < 30_000
 
 
@@ -623,7 +623,7 @@ def test_pretraining_evaluates_periodic_and_final_checkpoints(config, tmp_path):
         if row["metric"].endswith("_test")
     }
     assert len([row for row in rows if row["metric"] == "pretrain/wm/loss_total"]) == 11
-    world = settings.build_world_model("vector", config["environment"])
+    world = settings.build_world_model("vector", config)
     assert len(mae) == 3 * 2 * len(world.state_names)
     for epoch in (5, 10, 11):
         state = torch.load(

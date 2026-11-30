@@ -17,13 +17,17 @@ input_pole_vel = false
 cart_mass = [0.25, 1.5]
 hinge_damping = [0.001, 0.03]
 
+[world_model]
+vector = { hidden_width = 310 }
+combined = { hidden_width = 24, image_channels = 8 }
+
 [pretrain]
 seeds = [0, 1, 2]
 max_grad_norm = 1.0
 dataset = "outputs/visual-augmentation-simple/dataset.pt"
 transitions = 10000
-epochs = 100
-eval_every = 5
+epochs = 200
+eval_every = 10
 batch_size = 64
 world_lr = 0.0003
 vector_weight = 1.0
@@ -31,7 +35,7 @@ image_weight = 1.0
 
 [train]
 seeds = [0, 1, 2]
-episodes = 10000
+episodes = 3000
 policy_lr = 0.0003
 # Shared in-distribution ranges for dataset generation and agent training.
 cart_mass = [0.5, 1]

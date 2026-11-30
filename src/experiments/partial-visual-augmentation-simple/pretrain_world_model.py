@@ -63,7 +63,7 @@ def run_pretraining(config, seed, modality, payload, directory):
     prepare_run(directory, config)
     seed_run(seed)
     device = torch.device(config["run"]["device"])
-    world = build_world_model(modality, config["environment"]).to(device)
+    world = build_world_model(modality, config).to(device)
     settings = config["pretrain"]
     data = payload["training"]
     optimizer = torch.optim.Adam(world.parameters(), lr=settings["world_lr"])

@@ -267,7 +267,7 @@ def load_world_models(config, source):
                     f"World checkpoint is incomplete or incompatible: {path}"
                 )
             try:
-                world = build_world_model(modality, settings)
+                world = build_world_model(modality, config)
                 world.load_state_dict(state["world"])
                 if any(
                     not torch.isfinite(value).all()
@@ -332,7 +332,7 @@ def run_training(
     seed_run(seed)
     device = torch.device(config["run"]["device"])
     source, state = checkpoint
-    world = build_world_model(modality, config["environment"])
+    world = build_world_model(modality, config)
     agent = Agent(modality, head_seed=seed, world=world).to(device)
     agent.world.load_state_dict(state["world"])
     agent.world.requires_grad_(False)

@@ -17,11 +17,9 @@ from src.common.models.world_model import WorldModel
 ENV_ID = "CartPole-v1"
 
 
-def build_world_model(modality, settings):
-    """Build a world model with about 28,600 parameters for either modality."""
-    if modality == "vector":
-        return WorldModel(modality, settings, hidden_width=388)
-    return WorldModel(modality, settings, image_channels=8)
+def build_world_model(modality, config):
+    """Build the requested world model from the experiment configuration."""
+    return WorldModel(modality, config["environment"], **config["world_model"][modality])
 
 
 def environment_settings(config):
@@ -123,6 +121,9 @@ def load_config(path, stage, smoke=False):
     """Read and validate the configuration for one training stage."""
     with path.open("rb") as handle:
         config = tomllib.load(handle)
+    if "world_model" not in config:
+        with Path(__file__).with_name("config.toml").open("rb") as handle:
+            config["world_model"] = tomllib.load(handle)["world_model"]
     if smoke:
         config = smoke_config(config)
     validate(config, stage)
