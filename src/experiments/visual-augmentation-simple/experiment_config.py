@@ -13,6 +13,12 @@ from src.common.environments.cartpole.observations import (
     OBSERVATION_DEFAULTS,
     observation_layout,
 )
+from src.common.models.world_model import WorldModel
+
+
+def build_world_model(modality, config):
+    """Build the requested world model from the experiment configuration."""
+    return WorldModel(modality, config["environment"], **config["world_model"][modality])
 
 
 def environment_settings(config, *, ood=False):
@@ -181,6 +187,9 @@ def load_config(path, stage, smoke=False):
     """Read and validate the configuration for one training stage."""
     with path.open("rb") as handle:
         config = tomllib.load(handle)
+    if "world_model" not in config:
+        with Path(__file__).with_name("config.toml").open("rb") as handle:
+            config["world_model"] = tomllib.load(handle)["world_model"]
     if smoke:
         config = smoke_config(config)
     validate(config, stage)
