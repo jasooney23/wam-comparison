@@ -1,3 +1,21 @@
+## Dec 02, 2027
+### Representation quality of World Models and Control
+- Surely, a better representation results in better control?
+    - What is better representation? Easier to post-train downstream results on? e.g. control, INR, etc.?
+- If the guiding question is still does more modalities result in better representation...
+    - Does training a WM on multiple modalities result in better control?
+    - Current training arch of encode -> predict -> decode is not standard AFAIK and also makes training sensitive to how each mode is trained
+    - We could instead use JEPA approach?
+        - Vectors and Images can be good views of each other
+        - We can also test if we use bad views, does it make control worse
+            - e.g. two images in 3d space from different angles is good views, crops are bad views
+        - so, we are testing:
+            - A JEPA where pairs can be from many modalities -> better control? -> implies better representation quality?
+            - Can try training decoder/INR and/or control
+        - How do you combine modalities?
+            - Separate image/vector encoder/decoder heads? Doesn't seem to make sense
+            - Do you only train on positive views? Same modality/cross modality? or negative views as well?
+
 ## Nov 25, 2027
 ### Guiding question(s)
 - PRH says all models converge on the same representation of the world, even with different modes and applications
