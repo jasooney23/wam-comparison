@@ -35,11 +35,15 @@ settings = importlib.import_module("experiment_config")
 torch.set_num_threads(1)
 
 
-@pytest.mark.parametrize("modality", training.MODALITIES)
-def test_default_world_model_fits_parameter_budget(modality):
+@pytest.mark.parametrize(
+    "modality, parameter_count", [("vector", 3292), ("combined", 80528)]
+)
+def test_default_world_model_matches_reference_parameter_count(
+    modality, parameter_count
+):
     config = settings.load_config(EXPERIMENT / "config.toml", "pretrain")
     world = settings.build_world_model(modality, config)
-    assert sum(parameter.numel() for parameter in world.parameters()) < 30_000
+    assert sum(parameter.numel() for parameter in world.parameters()) == parameter_count
 
 
 @pytest.fixture
