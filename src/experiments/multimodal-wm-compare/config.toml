@@ -18,7 +18,7 @@ cart_mass = [0.25, 1.5]
 hinge_damping = [0.001, 0.03]
 
 [world_model]
-vector = { hidden_width = 860 }
+vector = { hidden_width = 1024 }
 image = { hidden_width = 32, image_channels = 16 }
 combined = { hidden_width = 32, image_channels = 16 }
 
