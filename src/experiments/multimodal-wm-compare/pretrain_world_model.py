@@ -1,4 +1,4 @@
-"""Pretrain vector and vector-plus-image world models on a fixed dataset."""
+"""Pretrain vector, image, and combined world models on a fixed dataset."""
 
 import argparse
 from pathlib import Path
@@ -17,9 +17,8 @@ from training_utils import (
     MetricWriter,
     check_output,
     checked_step,
-    next_step_mae,
+    dataset_errors,
     prepare_run,
-    reconstruction_mae,
     run_directory,
     save_snapshot,
     seed_run,
@@ -65,7 +64,7 @@ def run_pretraining(config, seed, modality, payload, directory):
     Args:
         config: Experiment configuration.
         seed: World-model training seed.
-        modality: Vector or combined observations.
+        modality: Vector, image, or combined observations.
         payload: Shared training and OOD evaluation pairs.
         directory: New output directory for this run.
     """
@@ -111,16 +110,16 @@ def run_pretraining(config, seed, modality, payload, directory):
             )
             if evaluating:
                 test_data = payload["pretrain_evaluation"]
-                for suffix, observations, measure in (
-                    ("train", data, reconstruction_mae),
-                    ("0_test", test_data, reconstruction_mae),
-                    ("1_test", test_data, next_step_mae),
+                for suffix, observations, next_step in (
+                    ("train", data, False),
+                    ("0_test", test_data, False),
+                    ("1_test", test_data, True),
                 ):
                     metrics.update(
                         {
-                            f"mae_{name}_{suffix}": value
-                            for name, value in measure(
-                                world, observations, config, device
+                            f"{name}_{suffix}": value
+                            for name, value in dataset_errors(
+                                world, observations, config, device, next_step=next_step
                             ).items()
                         }
                     )
@@ -151,7 +150,7 @@ def run_pretraining(config, seed, modality, payload, directory):
 
 
 def main():
-    """Pretrain both modalities for each configured world-model seed."""
+    """Pretrain all three modalities for each configured world-model seed."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config", type=Path, default=Path(__file__).with_name("config.toml")

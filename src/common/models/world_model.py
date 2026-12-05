@@ -15,7 +15,7 @@ class WorldModel(nn.Module):
     """Encode observation histories and predict the next history given an action.
 
     Args:
-        modality: Vector or combined.
+        modality: Vector, image, or combined.
         settings: Optional CartPole observation settings.
         hidden_width: Hidden width for vector encoding, decoding, and dynamics.
         image_channels: First image encoder layer's channel count.
@@ -25,19 +25,21 @@ class WorldModel(nn.Module):
         self, modality: str, settings=None, *, hidden_width=32, image_channels=16
     ):
         super().__init__()
-        if modality not in {"vector", "combined"}:
+        if modality not in {"vector", "image", "combined"}:
             raise ValueError(f"Unknown modality: {modality}")
         self.has_image = modality != "vector"
+        self.has_vector = modality != "image"
         frames, indices = observation_layout(settings if settings is not None else {})
         state_names = tuple(STATE_NAMES.values())
         self.state_names = tuple(state_names[index] for index in indices)
         vector_size = len(indices)
         history_size = frames * vector_size
-        self.vector_encoder = MLP(history_size, 16, [hidden_width])
-        self.vector_decoder = nn.Sequential(
-            MLP(16, history_size, [hidden_width]),
-            nn.Unflatten(1, (frames, vector_size)),
-        )
+        if self.has_vector:
+            self.vector_encoder = MLP(history_size, 16, [hidden_width])
+            self.vector_decoder = nn.Sequential(
+                MLP(16, history_size, [hidden_width]),
+                nn.Unflatten(1, (frames, vector_size)),
+            )
         if self.has_image:
             # Three stride-two layers reduce each image side by a factor of eight.
             feature_side = IMAGE_SIZE // 8
@@ -69,14 +71,16 @@ class WorldModel(nn.Module):
                     output_act_fn=nn.Sigmoid,
                 ),
             )
-        self.projection = nn.Linear(16 * (1 + self.has_image), 16)
+        self.projection = nn.Linear(16 * (self.has_vector + self.has_image), 16)
         self.dynamics = MLP(16 + 2, 16, [hidden_width])  # z = 16, cartpole act = 2
         self.register_buffer("mean", torch.zeros(vector_size))
         self.register_buffer("std", torch.ones(vector_size))
 
     def encode(self, vector=None, image=None):
         """Encode a batch of observation histories."""
-        features = [self.vector_encoder(vector.flatten(1))]
+        features = []
+        if self.has_vector:
+            features.append(self.vector_encoder(vector.flatten(1)))
         if self.has_image:
             features.append(self.image_encoder(image.float() / 255))
         return self.projection(torch.cat(features, dim=1))
@@ -88,7 +92,9 @@ class WorldModel(nn.Module):
 
     def decode(self, latent):
         """Reconstruct observation histories for the active modalities."""
-        result = {"vector": self.vector_decoder(latent)}
+        result = {}
+        if self.has_vector:
+            result["vector"] = self.vector_decoder(latent)
         if self.has_image:
             result["image"] = self.image_decoder(latent)
         return result

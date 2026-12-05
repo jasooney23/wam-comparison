@@ -10,8 +10,8 @@ import torch
 from tensordict import TensorDict
 from torch.utils.tensorboard import SummaryWriter
 
-EXPERIMENT_VERSION = 14
-MODALITIES = ("vector", "combined")
+EXPERIMENT_VERSION = 15
+MODALITIES = ("vector", "image", "combined")
 
 
 class MetricWriter:
@@ -137,9 +137,10 @@ def to_device(data, indices, device, world):
         {
             key: value
             for key, value in data.items()
-            if world.has_image or "image" not in key
+            if (world.has_image or "image" not in key)
+            and (world.has_vector or "vector" not in key)
         },
-        batch_size=[len(data["vector"])],
+        batch_size=[len(data["action"])],
     )[indices].to(device)
 
 
@@ -154,48 +155,34 @@ def checked_step(loss, optimizer, parameters, max_norm):
     optimizer.step()
 
 
-@torch.no_grad()
-def next_step_mae(world, data, config, device):
-    """Measure action-conditioned next-step MAE in physical units.
-
-    Args:
-        world: World model to evaluate.
-        data: Histories, stored actions, and next frames.
-        config: Experiment configuration.
-        device: Model device.
-
-    Returns:
-        One mean absolute error per state variable.
-    """
-    totals = torch.zeros(len(world.state_names), device=device)
-    count = len(data["vector"])
-    for indices in torch.arange(count).split(config["pretrain_eval"]["batch_size"]):
-        batch = to_device(data, indices, device, world)
-        latent = world.encode(batch["vector"], batch.get("image"))
-        future = world.predict(latent, batch["action"])
-        prediction = world.decode(future)["vector"][:, -1]
-        totals += (prediction - batch["next_vector"]).abs().sum(0)
-    return dict(zip(world.state_names, (totals / count).tolist()))
+def observation_errors(world, predictions, targets):
+    """Return per-observation velocity MAE and pixel MSE for decoded outputs."""
+    errors = {}
+    if world.has_vector:
+        absolute = (predictions["vector"][:, -1] - targets["vector"]).abs()
+        for index, name in enumerate(world.state_names):
+            errors[f"mae_{name}"] = absolute[:, index]
+    if world.has_image:
+        difference = predictions["image"][:, -1] - targets["image"].float() / 255
+        errors["mse_image"] = difference.square().mean(dim=(-2, -1))
+    return errors
 
 
 @torch.no_grad()
-def reconstruction_mae(world, data, config, device):
-    """Measure current-state reconstruction MAE in physical units.
-
-    Args:
-        world: World model to evaluate.
-        data: Observation histories from a dataset or policy rollout.
-        config: Experiment configuration.
-        device: Model device.
-
-    Returns:
-        One mean absolute error per state variable.
-    """
-    totals = torch.zeros(len(world.state_names), device=device)
-    count = len(data["vector"])
+def dataset_errors(world, data, config, device, *, next_step=False):
+    """Average output errors across training observations or held-out transitions."""
+    totals = {}
+    count = len(data["action"])
     for indices in torch.arange(count).split(config["pretrain_eval"]["batch_size"]):
         batch = to_device(data, indices, device, world)
-        latent = world.encode(batch["vector"], batch.get("image"))
-        prediction = world.decode(latent)["vector"][:, -1]
-        totals += (prediction - batch["vector"][:, -1]).abs().sum(0)
-    return dict(zip(world.state_names, (totals / count).tolist()))
+        latent = world.encode(batch.get("vector", None), batch.get("image", None))
+        if next_step:
+            latent = world.predict(latent, batch["action"])
+        predictions = world.decode(latent)
+        targets = {
+            key: batch[f"next_{key}"] if next_step else batch[key][:, -1]
+            for key in predictions
+        }
+        for key, errors in observation_errors(world, predictions, targets).items():
+            totals[key] = totals.get(key, 0) + errors.sum()
+    return {key: total.item() / count for key, total in totals.items()}

@@ -24,8 +24,9 @@ from training_utils import (
     MetricWriter,
     check_output,
     checked_step,
+    dataset_errors,
+    observation_errors,
     prepare_run,
-    reconstruction_mae,
     run_directory,
     save_snapshot,
     seed_run,
@@ -39,7 +40,9 @@ from src.common.models.agent import Agent
 
 def ppo_modules(agent, settings):
     """Wrap shared networks in TorchRL's actor, critic, and PPO objective."""
-    inputs = {"vector": "vector"}
+    inputs = {}
+    if agent.world.has_vector:
+        inputs["vector"] = "vector"
     if agent.world.has_image:
         inputs["image"] = "image"
     actor = ProbabilisticActor(
@@ -168,14 +171,20 @@ def evaluate(agent, actor, config, seed, device):
         device: Model device.
 
     Returns:
-        Episode return statistics and per-variable MAE at each horizon.
-        Each horizon uses every available window within episode boundaries.
+        Episode return statistics and mean output errors by horizon.
     """
-    horizon = config["train_eval"]["horizon"]
-    state_names = agent.world.state_names
-    totals = torch.zeros((horizon + 1, len(state_names)), device=device)
-    counts = torch.zeros(horizon + 1, device=device)
     scores = []
+    horizon = config["train_eval"]["horizon"]
+    totals = [{} for _ in range(horizon + 1)]
+    counts = [0] * (horizon + 1)
+
+    def score_latent(latent, step, observation):
+        predictions = agent.world.decode(latent)
+        targets = {key: observation[key][:, -1] for key in predictions}
+        for key, error in observation_errors(agent.world, predictions, targets).items():
+            totals[step][key] = totals[step].get(key, 0) + error.sum()
+        counts[step] += 1
+
     env = HistoryStackWrapper(
         environment_settings(config, ood=True), images=agent.world.has_image
     )
@@ -191,11 +200,7 @@ def evaluate(agent, actor, config, seed, device):
                     # Compare previous predictions to this real observation.
                     pending.append((batch["latent"], 0))
                     for latent, step in pending:
-                        prediction = agent.world.decode(latent)["vector"][:, -1]
-                        totals[step] += (
-                            (prediction - batch["vector"][:, -1]).abs().sum(0)
-                        )
-                        counts[step] += 1
+                        score_latent(latent, step, batch)
                     action = batch["action"]
                     pending = [
                         (agent.world.predict(latent, action), step + 1)
@@ -208,11 +213,9 @@ def evaluate(agent, actor, config, seed, device):
                     score += reward
                     ended = terminated or truncated
                 # Include the final observation, without crossing the reset.
-                target = torch.as_tensor(observation["vector"][-1], device=device)
+                final = observation_batch(observation, device)
                 for latent, step in pending:
-                    prediction = agent.world.decode(latent)["vector"][:, -1]
-                    totals[step] += (prediction - target).abs().sum(0)
-                    counts[step] += 1
+                    score_latent(latent, step, final)
                 scores.append(score)
     finally:
         env.close()
@@ -220,13 +223,10 @@ def evaluate(agent, actor, config, seed, device):
         "return_ood": float(np.mean(scores)),
         "return_std_ood": float(np.std(scores)),
     }
-    for step in range(horizon + 1):
-        for name, error in zip(state_names, totals[step] / counts[step].clamp_min(1)):
-            # A short episode can leave a long horizon without any valid window.
-            metrics[f"mae_{name}_h{step}_ood"] = (
-                error.item() if counts[step] else float("nan")
-            )
-        metrics[f"windows_h{step}"] = counts[step].item()
+    for step, errors in enumerate(totals):
+        metrics[f"windows_h{step}"] = counts[step]
+        for key, total in errors.items():
+            metrics[f"{key}_h{step}_ood"] = total.item() / counts[step]
     return metrics
 
 
@@ -321,7 +321,7 @@ def run_training(
     Args:
         config: Experiment configuration.
         seed: Agent seed, matching the source WM seed.
-        modality: Vector or combined observations.
+        modality: Vector, image, or combined observations.
         checkpoint: Source path and state returned by load_world_models.
         directory: Output directory for this agent run.
         gui: Whether to display the training environment.
@@ -429,12 +429,8 @@ def run_training(
             counter["agent_training_seconds"] += perf_counter() - start
             for episode, score in enumerate(scores, episodes - len(scores) + 1):
                 writer.add_scalar("train/ppo/episode_return", score, episode)
-            for name, value in reconstruction_mae(
-                agent.world, batch, config, device
-            ).items():
-                writer.add_scalar(
-                    f"train/wm/mae_{name}", value, counter["agent_updates"]
-                )
+            for key, value in dataset_errors(world, batch, config, device).items():
+                writer.add_scalar(f"train/wm/{key}", value, counter["agent_updates"])
             if (
                 episodes % config["train_eval"]["interval"] == 0
                 or episodes == config["train"]["episodes"]
@@ -447,7 +443,7 @@ def run_training(
 
 
 def main():
-    """Train both agent modalities after checking every required WM pair."""
+    """Train all three agent modalities after checking the world models."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--config", type=Path, default=Path(__file__).with_name("config.toml")
