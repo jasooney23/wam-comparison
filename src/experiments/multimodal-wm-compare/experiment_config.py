@@ -1,10 +1,13 @@
 """Shared environment settings for dataset generation and training."""
 
 import copy
+import json
 import math
 import sys
 import tomllib
 from pathlib import Path
+
+import torch
 
 # Allow the experiment scripts to run directly.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -13,14 +16,72 @@ from src.common.environments.cartpole.observations import (
     OBSERVATION_DEFAULTS,
     observation_layout,
 )
+from src.common.models.jepa import DEFAULT_SIGREG_WEIGHT, JEPA
 from src.common.models.world_model import WorldModel
+
+
+def world_model_type(config):
+    """Read the model family, treating older configs as generative."""
+    model_type = config.get("world_model", {}).get("type", "generative")
+    if model_type not in ("generative", "jepa"):
+        raise ValueError("world_model.type must be 'generative' or 'jepa'")
+    return model_type
+
+
+def stage_directory(config, stage):
+    """Resolve a training stage directory for the selected model family."""
+    if world_model_type(config) == "jepa":
+        stage += "-jepa"
+    return Path(config["run"]["output"]) / stage
+
+
+def check_metrics_family(path, model_type):
+    """Check that a metrics CSV belongs to the selected family."""
+    saved_config = path.with_name("config.json")
+    saved_type = (
+        world_model_type(json.loads(saved_config.read_text()))
+        if saved_config.is_file()
+        else "generative"
+    )
+    if saved_type != model_type:
+        raise ValueError(f"Expected {model_type} metrics, found {saved_type}: {path}")
+
+
+def parameter_count(model):
+    """Count trainable parameters."""
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
 
 
 def build_world_model(modality, config):
     """Build the requested world model from the experiment configuration."""
-    return WorldModel(
-        modality, config["environment"], **config["world_model"][modality]
+    environment = config["environment"]
+    settings = config["world_model"][modality]
+    if world_model_type(config) == "generative":
+        return WorldModel(modality, environment, **settings)
+
+    # Adjust the single-modality encoder or the combined model's image head.
+    width_key = "vector_width" if modality == "vector" else "image_width"
+    options = {**settings, "vector_width": settings.get("hidden_width", 32)}
+    options["sigreg_weight"] = config["world_model"].get(
+        "sigreg_weight", DEFAULT_SIGREG_WEIGHT
     )
+    with torch.device("meta"):
+        target = parameter_count(WorldModel(modality, environment, **settings))
+        one, two = [
+            parameter_count(
+                JEPA(modality, environment, **(options | {width_key: width}))
+            )
+            for width in (1, 2)
+        ]
+    # The count grows linearly with this hidden width.
+    width = max(1, 1 + round((target - one) / (two - one)))
+    matched = one + (width - 1) * (two - one)
+    if abs(matched - target) > target * 0.01:
+        raise ValueError(
+            f"{modality} JEPA has {matched:,} parameters, more than 1% away "
+            f"from the generative model's {target:,}"
+        )
+    return JEPA(modality, environment, **(options | {width_key: width}))
 
 
 def environment_settings(config, *, ood=False):
@@ -94,6 +155,12 @@ def validate_ranges(config):
 
 def validate(config, stage):
     """Reject invalid ranges, weights, and training sizes early."""
+    model_type = world_model_type(config)
+    if model_type == "jepa":
+        weight = config["world_model"].get("sigreg_weight", DEFAULT_SIGREG_WEIGHT)
+        if type(weight) not in (int, float) or not math.isfinite(weight) or weight <= 0:
+            raise ValueError("world_model.sigreg_weight must be finite and positive")
+
     seeds = config[stage]["seeds"]
     if not seeds or any(
         type(seed) is not int or not 0 <= seed < 2**32 for seed in seeds
@@ -192,6 +259,7 @@ def load_config(path, stage, smoke=False):
     if "world_model" not in config:
         with Path(__file__).with_name("config.toml").open("rb") as handle:
             config["world_model"] = tomllib.load(handle)["world_model"]
+        config["world_model"]["type"] = "generative"
     if smoke:
         config = smoke_config(config)
     validate(config, stage)

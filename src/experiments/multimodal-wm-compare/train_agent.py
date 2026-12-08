@@ -11,6 +11,8 @@ from experiment_config import (
     environment_settings,
     load_config,
     matches_environment,
+    stage_directory,
+    world_model_type,
 )
 from tensordict import TensorDict
 from tensordict.nn import TensorDictModule
@@ -25,6 +27,7 @@ from training_utils import (
     check_output,
     checked_step,
     dataset_errors,
+    latent_errors,
     observation_errors,
     prepare_run,
     run_directory,
@@ -75,6 +78,7 @@ def observation_batch(observation, device):
 def rollout(agent, actor, critic, env, config, seed, episodes, device):
     """Collect policy data through an episode boundary without crossing evaluation intervals."""
     settings = config["ppo"]
+    jepa = world_model_type(config) == "jepa"
     target = config["train"]["episodes"]
     next_evaluation = (episodes // config["train_eval"]["interval"] + 1) * config[
         "train_eval"
@@ -94,14 +98,15 @@ def rollout(agent, actor, critic, env, config, seed, episodes, device):
         ended = terminated or truncated
         with torch.no_grad():
             future_batch = observation_batch(future, device)
+            if jepa or not terminated:
+                future_latent = agent.world.encode(
+                    future_batch["vector"], future_batch.get("image")
+                )
             # Bootstrap time limits
             if terminated:
                 next_value = torch.zeros_like(batch["state_value"])
             else:
-                latent = agent.world.encode(
-                    future_batch["vector"], future_batch.get("image", None)
-                )
-                next_value = agent.value(latent)
+                next_value = agent.value(future_latent)
 
         # Store transition
         transition = batch.select(
@@ -117,6 +122,9 @@ def rollout(agent, actor, critic, env, config, seed, episodes, device):
             batch_size=[1],
             device=device,
         )
+        if jepa:
+            transition["latent"] = batch["latent"]
+            transition["next", "latent"] = future_latent
         transitions.append(transition.cpu())
         score += reward
         observation = future
@@ -174,14 +182,21 @@ def evaluate(agent, actor, config, seed, device):
         Episode return statistics and mean output errors by horizon.
     """
     scores = []
+    jepa = world_model_type(config) == "jepa"
     horizon = config["train_eval"]["horizon"]
     totals = [{} for _ in range(horizon + 1)]
     counts = [0] * (horizon + 1)
 
     def score_latent(latent, step, observation):
-        predictions = agent.world.decode(latent)
-        targets = {key: observation[key][:, -1] for key in predictions}
-        for key, error in observation_errors(agent.world, predictions, targets).items():
+        if jepa:
+            if step == 0:
+                return
+            errors = latent_errors(latent, observation["latent"])
+        else:
+            predictions = agent.world.decode(latent)
+            targets = {key: observation[key][:, -1] for key in predictions}
+            errors = observation_errors(agent.world, predictions, targets)
+        for key, error in errors.items():
             totals[step][key] = totals[step].get(key, 0) + error.sum()
         counts[step] += 1
 
@@ -214,6 +229,10 @@ def evaluate(agent, actor, config, seed, device):
                     ended = terminated or truncated
                 # Include the final observation, without crossing the reset.
                 final = observation_batch(observation, device)
+                if jepa and pending:
+                    final["latent"] = agent.world.encode(
+                        final.get("vector"), final.get("image")
+                    )
                 for latent, step in pending:
                     score_latent(latent, step, final)
                 scores.append(score)
@@ -224,6 +243,8 @@ def evaluate(agent, actor, config, seed, device):
         "return_std_ood": float(np.std(scores)),
     }
     for step, errors in enumerate(totals):
+        if jepa and step == 0:
+            continue
         metrics[f"windows_h{step}"] = counts[step]
         for key, total in errors.items():
             metrics[f"{key}_h{step}_ood"] = total.item() / counts[step]
@@ -246,6 +267,7 @@ def load_world_models(config, source):
     """
     checkpoints = {}
     settings = environment_settings(config)
+    model_type = world_model_type(config)
     for seed in config["train"]["seeds"]:
         for modality in MODALITIES:
             path = run_directory(source, seed, modality) / "world-final.pt"
@@ -256,6 +278,7 @@ def load_world_models(config, source):
             state = torch.load(path, map_location="cpu", weights_only=False)
             if (
                 state.get("experiment_version") != EXPERIMENT_VERSION
+                or state.get("world_model_type", "generative") != model_type
                 or state.get("modality") != modality
                 or state.get("seed") != seed
                 or not matches_environment(state.get("environment"), settings)
@@ -302,6 +325,7 @@ def load_agent_checkpoint(directory, config, seed, modality):
         or state["ppo_backend"] != "torchrl"
         or state["seed"] != seed
         or state["modality"] != modality
+        or state.get("world_model_type", "generative") != world_model_type(config)
         or state["episodes"] != int(path.stem.removeprefix("episode-"))
         or any(
             previous[key] != config[key] for key in ("environment", "ppo", "train_eval")
@@ -332,6 +356,7 @@ def run_training(
     seed_run(seed)
     device = torch.device(config["run"]["device"])
     source, state = checkpoint
+    model_type = world_model_type(config)
     world = build_world_model(modality, config)
     agent = Agent(modality, head_seed=seed, world=world).to(device)
     agent.world.load_state_dict(state["world"])
@@ -397,6 +422,7 @@ def run_training(
                     "config": config,
                     "seed": seed,
                     "modality": modality,
+                    "world_model_type": model_type,
                     "episodes": episodes,
                     "agent_environment_steps": agent_environment_steps,
                     "counter": dict(counter),
@@ -429,7 +455,20 @@ def run_training(
             counter["agent_training_seconds"] += perf_counter() - start
             for episode, score in enumerate(scores, episodes - len(scores) + 1):
                 writer.add_scalar("train/ppo/episode_return", score, episode)
-            for key, value in dataset_errors(world, batch, config, device).items():
+            if model_type == "jepa":
+                with torch.no_grad():
+                    prediction = world.predict(
+                        batch["latent"].to(device), batch["action"].to(device)
+                    )
+                    errors = latent_errors(
+                        prediction, batch["next", "latent"].to(device)
+                    )
+                wm_metrics = {
+                    name: values.mean().item() for name, values in errors.items()
+                }
+            else:
+                wm_metrics = dataset_errors(world, batch, config, device)
+            for key, value in wm_metrics.items():
                 writer.add_scalar(f"train/wm/{key}", value, counter["agent_updates"])
             if (
                 episodes % config["train_eval"]["interval"] == 0
@@ -466,8 +505,8 @@ def main():
     args = parser.parse_args()
     config = load_config(args.config, "train", args.smoke)
     setup_device(config)
-    output = args.output or Path(config["run"]["output"]) / "agents"
-    source = args.world_models or Path(config["run"]["output"]) / "world-models"
+    output = args.output or stage_directory(config, "agents")
+    source = args.world_models or stage_directory(config, "world-models")
     if not args.resume:
         check_output(output, config["train"]["seeds"])
     checkpoints = load_world_models(config, source)

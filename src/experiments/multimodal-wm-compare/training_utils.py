@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from experiment_config import world_model_type
 from tensordict import TensorDict
 from torch.utils.tensorboard import SummaryWriter
 
@@ -168,9 +169,17 @@ def observation_errors(world, predictions, targets):
     return errors
 
 
+def latent_errors(prediction, target):
+    """Return latent mean squared errors for each transition."""
+    return {"mse_latent": (prediction - target).square().mean(dim=-1)}
+
+
 @torch.no_grad()
 def dataset_errors(world, data, config, device, *, next_step=False):
-    """Average output errors across training observations or held-out transitions."""
+    """Average observation or latent errors across the chosen dataset."""
+    jepa = world_model_type(config) == "jepa"
+    if jepa and not next_step:
+        raise ValueError("JEPA dataset evaluation requires successor transitions")
     totals = {}
     count = len(data["action"])
     for indices in torch.arange(count).split(config["pretrain_eval"]["batch_size"]):
@@ -178,11 +187,15 @@ def dataset_errors(world, data, config, device, *, next_step=False):
         latent = world.encode(batch.get("vector", None), batch.get("image", None))
         if next_step:
             latent = world.predict(latent, batch["action"])
-        predictions = world.decode(latent)
-        targets = {
-            key: batch[f"next_{key}"] if next_step else batch[key][:, -1]
-            for key in predictions
-        }
-        for key, errors in observation_errors(world, predictions, targets).items():
-            totals[key] = totals.get(key, 0) + errors.sum()
+        if jepa:
+            errors = latent_errors(latent, world.encode_next(batch))
+        else:
+            predictions = world.decode(latent)
+            targets = {
+                key: batch[f"next_{key}"] if next_step else batch[key][:, -1]
+                for key in predictions
+            }
+            errors = observation_errors(world, predictions, targets)
+        for key, values in errors.items():
+            totals[key] = totals.get(key, 0) + values.sum()
     return {key: total.item() / count for key, total in totals.items()}

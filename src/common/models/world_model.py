@@ -10,8 +10,67 @@ from ..environments.cartpole.observations import (
 )
 from .common.basic import CNN, MLP, TransposeCNN
 
+LATENT_SIZE = 16
 
-class WorldModel(nn.Module):
+
+def next_history(batch, modality):
+    """Shift an observation history and append the next frame."""
+    return torch.cat((batch[modality][:, 1:], batch[f"next_{modality}"][:, None]), 1)
+
+
+class ActionConditionedWorldModel(nn.Module):
+    """Share observation encoding and the action-conditioned predictor."""
+
+    def __init__(self, modality, settings):
+        super().__init__()
+        if modality not in {"vector", "image", "combined"}:
+            raise ValueError(f"Unknown modality: {modality}")
+        self.has_image = modality != "vector"
+        self.has_vector = modality != "image"
+        self.frames, indices = observation_layout(
+            settings if settings is not None else {}
+        )
+        state_names = tuple(STATE_NAMES.values())
+        self.state_names = tuple(state_names[index] for index in indices)
+
+    def make_image_encoder(self, channels, outputs, hidden_width=None):
+        """Build the shared convolutional encoder and its output head."""
+        stem = CNN(
+            self.frames,
+            2 * channels,
+            [channels, 2 * channels],
+            kernel_size=4,
+            stride=2,
+            padding=1,
+            output_act_fn=nn.ReLU,
+        )
+        features = 2 * channels * (IMAGE_SIZE // 8) ** 2
+        if hidden_width is None:
+            head = nn.Linear(features, outputs)
+        else:
+            head = MLP(features, outputs, [hidden_width])
+        return nn.Sequential(*stem, nn.Flatten(), head)
+
+    def make_predictor(self, hidden_width):
+        """Build the same latent dynamics MLP for either training objective."""
+        return MLP(LATENT_SIZE + 2, LATENT_SIZE, [hidden_width])
+
+    def encode(self, vector=None, image=None):
+        """Encode a batch of observation histories."""
+        features = []
+        if self.has_vector:
+            features.append(self.vector_encoder(vector.flatten(1)))
+        if self.has_image:
+            features.append(self.image_encoder(image.float() / 255))
+        return torch.cat(features, dim=1)
+
+    def predict(self, latent, action):
+        """Predict the next latent from the current latent and action."""
+        action = torch.nn.functional.one_hot(action.long(), 2).float()
+        return self.dynamics(torch.cat((latent, action), dim=1))
+
+
+class WorldModel(ActionConditionedWorldModel):
     """Encode observation histories and predict the next history given an action.
 
     Args:
@@ -24,20 +83,14 @@ class WorldModel(nn.Module):
     def __init__(
         self, modality: str, settings=None, *, hidden_width=32, image_channels=16
     ):
-        super().__init__()
-        if modality not in {"vector", "image", "combined"}:
-            raise ValueError(f"Unknown modality: {modality}")
-        self.has_image = modality != "vector"
-        self.has_vector = modality != "image"
-        frames, indices = observation_layout(settings if settings is not None else {})
-        state_names = tuple(STATE_NAMES.values())
-        self.state_names = tuple(state_names[index] for index in indices)
-        vector_size = len(indices)
+        super().__init__(modality, settings)
+        frames = self.frames
+        vector_size = len(self.state_names)
         history_size = frames * vector_size
         if self.has_vector:
-            self.vector_encoder = MLP(history_size, 16, [hidden_width])
+            self.vector_encoder = MLP(history_size, LATENT_SIZE, [hidden_width])
             self.vector_decoder = nn.Sequential(
-                MLP(16, history_size, [hidden_width]),
+                MLP(LATENT_SIZE, history_size, [hidden_width]),
                 nn.Unflatten(1, (frames, vector_size)),
             )
         if self.has_image:
@@ -45,21 +98,9 @@ class WorldModel(nn.Module):
             feature_side = IMAGE_SIZE // 8
             feature_channels = 2 * image_channels
             feature_count = feature_channels * feature_side**2
-            self.image_encoder = nn.Sequential(
-                *CNN(
-                    frames,
-                    feature_channels,
-                    [image_channels, feature_channels],
-                    kernel_size=4,
-                    stride=2,
-                    padding=1,
-                    output_act_fn=nn.ReLU,
-                ),
-                nn.Flatten(),
-                nn.Linear(feature_count, 16),
-            )
+            self.image_encoder = self.make_image_encoder(image_channels, LATENT_SIZE)
             self.image_decoder = nn.Sequential(
-                MLP(16, feature_count, [32]),
+                MLP(LATENT_SIZE, feature_count, [32]),
                 nn.Unflatten(1, (feature_channels, feature_side, feature_side)),
                 *TransposeCNN(
                     feature_channels,
@@ -71,24 +112,16 @@ class WorldModel(nn.Module):
                     output_act_fn=nn.Sigmoid,
                 ),
             )
-        self.projection = nn.Linear(16 * (self.has_vector + self.has_image), 16)
-        self.dynamics = MLP(16 + 2, 16, [hidden_width])  # z = 16, cartpole act = 2
+        self.projection = nn.Linear(
+            LATENT_SIZE * (self.has_vector + self.has_image), LATENT_SIZE
+        )
+        self.dynamics = self.make_predictor(hidden_width)
         self.register_buffer("mean", torch.zeros(vector_size))
         self.register_buffer("std", torch.ones(vector_size))
 
     def encode(self, vector=None, image=None):
         """Encode a batch of observation histories."""
-        features = []
-        if self.has_vector:
-            features.append(self.vector_encoder(vector.flatten(1)))
-        if self.has_image:
-            features.append(self.image_encoder(image.float() / 255))
-        return self.projection(torch.cat(features, dim=1))
-
-    def predict(self, latent, action):
-        """Predict the next latent from the current latent and action."""
-        action = torch.nn.functional.one_hot(action.long(), 2).float()
-        return self.dynamics(torch.cat((latent, action), dim=1))
+        return self.projection(super().encode(vector, image))
 
     def decode(self, latent):
         """Reconstruct observation histories for the active modalities."""
@@ -126,10 +159,7 @@ class WorldModel(nn.Module):
                 target = batch[out_mode]
 
                 if loss_kind == "dynamics":
-                    # target is next frame
-                    target = torch.cat(
-                        (target[:, 1:], batch[f"next_{out_mode}"][:, None]), 1
-                    )
+                    target = next_history(batch, out_mode)
 
                 if out_mode == "vector":
                     weight = vector_weight

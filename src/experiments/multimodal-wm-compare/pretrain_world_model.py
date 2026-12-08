@@ -10,6 +10,8 @@ from experiment_config import (
     environment_settings,
     load_config,
     matches_environment,
+    stage_directory,
+    world_model_type,
 )
 from training_utils import (
     EXPERIMENT_VERSION,
@@ -72,8 +74,12 @@ def run_pretraining(config, seed, modality, payload, directory):
     seed_run(seed)
     device = torch.device(config["run"]["device"])
     world = build_world_model(modality, config).to(device)
+    model_type = world_model_type(config)
+    jepa = model_type == "jepa"
     settings = config["pretrain"]
     data = payload["training"]
+    auxiliary_metric = "loss_sigreg" if jepa else "loss_rec"
+    auxiliary_key = "sigreg_loss" if jepa else "reconstruction_loss"
     optimizer = torch.optim.Adam(world.parameters(), lr=settings["world_lr"])
     updates, training_seconds = 0, 0.0
     writer = MetricWriter(directory)
@@ -82,20 +88,23 @@ def run_pretraining(config, seed, modality, payload, directory):
         for epoch in range(1, settings["epochs"] + 1):
             start = perf_counter()
             order = torch.randperm(len(data["action"]))
-            totals = {"loss_total": 0.0, "loss_rec": 0.0, "loss_dyn": 0.0}
+            totals = {"loss_total": 0.0, "loss_dyn": 0.0, auxiliary_metric: 0.0}
             for indices in order.split(settings["batch_size"]):
                 batch = to_device(data, indices, device, world)
-                loss, losses = world.loss(
-                    batch, settings["vector_weight"], settings["image_weight"]
-                )
+                if jepa:
+                    loss, losses = world.loss(batch)
+                else:
+                    loss, losses = world.loss(
+                        batch, settings["vector_weight"], settings["image_weight"]
+                    )
                 checked_step(
                     loss, optimizer, world.parameters(), settings["max_grad_norm"]
                 )
                 updates += 1
                 for key, value in (
                     ("loss_total", loss),
-                    ("loss_rec", losses["reconstruction_loss"]),
                     ("loss_dyn", losses["dynamics_loss"]),
+                    (auxiliary_metric, losses[auxiliary_key]),
                 ):
                     totals[key] += value.item() * len(indices)
             if device.type == "cuda":
@@ -110,11 +119,10 @@ def run_pretraining(config, seed, modality, payload, directory):
             )
             if evaluating:
                 test_data = payload["pretrain_evaluation"]
-                for suffix, observations, next_step in (
-                    ("train", data, False),
-                    ("0_test", test_data, False),
-                    ("1_test", test_data, True),
-                ):
+                evaluations = [("train", data, jepa), ("1_test", test_data, True)]
+                if not jepa:
+                    evaluations.insert(1, ("0_test", test_data, False))
+                for suffix, observations, next_step in evaluations:
                     metrics.update(
                         {
                             f"{name}_{suffix}": value
@@ -129,6 +137,7 @@ def run_pretraining(config, seed, modality, payload, directory):
                 state = {
                     "experiment_version": EXPERIMENT_VERSION,
                     "world": world.state_dict(),
+                    "world_model_type": model_type,
                     "modality": modality,
                     "seed": seed,
                     "epoch": epoch,
@@ -140,7 +149,8 @@ def run_pretraining(config, seed, modality, payload, directory):
                 }
                 save_snapshot(directory / f"world-epoch-{epoch:03d}.pt", state)
             print(
-                f"World model seed={seed} {modality}: epoch {epoch}/{settings['epochs']}, "
+                f"{model_type} world model seed={seed} {modality}: "
+                f"epoch {epoch}/{settings['epochs']}, "
                 f"loss={metrics['loss_total']:.6f}, updates={updates:,}",
                 flush=True,
             )
@@ -162,7 +172,7 @@ def main():
     args = parser.parse_args()
     config = load_config(args.config, "pretrain", args.smoke)
     setup_device(config)
-    output = args.output or Path(config["run"]["output"]) / "world-models"
+    output = args.output or stage_directory(config, "world-models")
     check_output(output, config["pretrain"]["seeds"])
     payload = load_dataset(config)
     for seed in config["pretrain"]["seeds"]:
