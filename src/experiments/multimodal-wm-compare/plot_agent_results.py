@@ -73,14 +73,14 @@ def mean_curve(curves, axis, metrics):
 def plot_metrics(runs, metrics, model_type, axis, average):
     """Plot agent metrics against an episode, time, or update axis."""
     fig, axes = plt.subplots(
-        len(metrics),
         1,
+        len(metrics),
         squeeze=False,
         sharex=True,
-        figsize=(8, 3.3 * len(metrics)),
+        figsize=(5 * len(metrics), 3.3),
         layout="constrained",
     )
-    axes = axes[:, 0]
+    axes = axes[0]
     seeds = sorted({seed for seed, _ in runs})
     seed_colors = {seed: plt.get_cmap("tab20")(i % 20) for i, seed in enumerate(seeds)}
 
@@ -138,7 +138,7 @@ def main():
     """Save the agent training plots as PNG files."""
     output_root = output_argument("Plot agent training results.")
     plt.switch_backend("Agg")
-    model_type, data_dir, figure_dir = plot_paths("agents", output_root)
+    model_type, data_dir = plot_paths("agents", output_root)
     runs, metrics, rollouts = load_results(data_dir, model_type)
     figures = (
         (f"{name}_{summary}", plot_metrics(runs, metrics, model_type, axis, average))
@@ -149,9 +149,7 @@ def main():
         )
         for average, summary in ((True, "mean"), (False, "seeds"))
     )
-    save_figures(
-        chain(figures, plot_rollout_metrics(rollouts, model_type)), figure_dir / "agent"
-    )
+    save_figures(chain(figures, plot_rollout_metrics(rollouts, model_type)), data_dir)
 
 
 if __name__ == "__main__":

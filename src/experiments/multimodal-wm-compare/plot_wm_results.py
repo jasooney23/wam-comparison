@@ -184,14 +184,14 @@ def main():
     """Save the world-model training plots as PNG files."""
     output_root = output_argument("Plot world-model training results.")
     plt.switch_backend("Agg")
-    model_type, data_dir, figure_dir = plot_paths("world-models", output_root)
+    model_type, data_dir = plot_paths("world-models", output_root)
     data, _ = load_results(data_dir, model_type)
     figures = (
         (f"{axis}_{summary}", plot_metrics(data, model_type, axis, average))
         for average, summary in ((True, "mean"), (False, "seeds"))
         for axis in ("step", "wall_time")
     )
-    save_figures(figures, figure_dir / "world-model")
+    save_figures(figures, data_dir)
 
 
 if __name__ == "__main__":

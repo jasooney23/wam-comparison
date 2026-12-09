@@ -47,8 +47,8 @@ uv run python src/experiments/multimodal-wm-compare/plot_agent_results.py
 
 Both scripts use the model family and `run.output` from `config.toml`. Pass an
 experiment output root as the first argument to plot another run. Each script
-reads metrics from its training stage and writes figures under the selected
-world-model stage, in `figures/world-model` or `figures/agent`.
+reads metrics and saves figures directly in its training stage directory.
+Agent figures show the metrics side by side in one row.
 
 Open `plot_wm_results.ipynb` or `plot_agent_results.ipynb` to show the same
 figures inline. Set `DATA_DIR` in the setup cell to read a different metrics

@@ -29,14 +29,14 @@ def output_argument(description):
 
 
 def plot_paths(stage, output_root=None):
-    """Resolve the metrics and figure directories for the selected family.
+    """Resolve the training stage directory for the selected family.
 
     Args:
         stage: Training stage containing the metrics.
         output_root: Optional experiment output root.
 
     Returns:
-        The model family, metrics directory, and figure directory.
+        The model family and its training stage directory.
     """
     with (EXPERIMENT / "config.toml").open("rb") as handle:
         config = tomllib.load(handle)
@@ -52,11 +52,7 @@ def plot_paths(stage, output_root=None):
         )
         config["run"]["output"] = base / config["run"]["output"]
 
-    return (
-        world_model_type(config),
-        stage_directory(config, stage),
-        stage_directory(config, "world-models") / "figures",
-    )
+    return world_model_type(config), stage_directory(config, stage)
 
 
 def save_figures(figures, directory):
