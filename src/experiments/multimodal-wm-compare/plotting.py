@@ -5,6 +5,7 @@ import tomllib
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+
 from experiment_config import stage_directory, world_model_type
 
 EXPERIMENT = Path(__file__).resolve().parent
@@ -28,17 +29,18 @@ def output_argument(description):
     return parser.parse_args().output_root
 
 
-def plot_paths(stage, output_root=None):
+def plot_paths(stage, output_root=None, *, config_path=None):
     """Resolve the training stage directory for the selected family.
 
     Args:
         stage: Training stage containing the metrics.
         output_root: Optional experiment output root.
+        config_path: Optional experiment config to read.
 
     Returns:
         The model family and its training stage directory.
     """
-    with (EXPERIMENT / "config.toml").open("rb") as handle:
+    with (config_path or EXPERIMENT / "config.toml").open("rb") as handle:
         config = tomllib.load(handle)
 
     if output_root is not None:

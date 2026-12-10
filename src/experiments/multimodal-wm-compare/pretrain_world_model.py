@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter
 
 import torch
+
 from experiment_config import (
     build_world_model,
     environment_settings,
@@ -28,11 +29,20 @@ from training_utils import (
     to_device,
 )
 
+# isort: split
 from src.common.environments.cartpole.observations import IMAGE_SIZE
 
 
-def load_dataset(config):
-    """Load ID/OOD pairs and check settings, sample counts, and image size."""
+def load_dataset(config, *, probe_horizon=None):
+    """Load ID/OOD pairs and optionally check and load probe rollout windows.
+
+    Args:
+        config: Experiment configuration.
+        probe_horizon: Number of future steps required for probe evaluation.
+
+    Returns:
+        The training and test pairs, plus rollout windows when requested.
+    """
     dataset = torch.load(
         config["pretrain"]["dataset"], weights_only=False, map_location="cpu"
     )
@@ -54,10 +64,36 @@ def load_dataset(config):
                 raise ValueError(
                     f"Regenerate the dataset with {IMAGE_SIZE}x{IMAGE_SIZE} images"
                 )
-    return {
+    payload = {
         "training": dataset["training"],
         "pretrain_evaluation": dataset["evaluation"],
     }
+    if probe_horizon is not None:
+        rollouts = dataset.get("probe_evaluation", {})
+        pairs = dataset["evaluation"]
+        actions = rollouts.get("actions")
+        if (
+            actions is None
+            or actions.ndim != 2
+            or actions.shape[0] != len(pairs["action"])
+            or actions.shape[1] < probe_horizon
+        ):
+            raise ValueError(
+                f"Regenerate the dataset with {probe_horizon}-step probe rollouts"
+            )
+        for key in ("vector", "image"):
+            if (
+                key not in rollouts
+                or rollouts[key].shape != pairs[key].shape
+                or f"target_{key}" not in rollouts
+                or rollouts[f"target_{key}"].shape
+                != (len(actions), actions.shape[1] + 1, *pairs[key].shape[2:])
+            ):
+                raise ValueError(
+                    f"Invalid probe rollout {key} shape; regenerate the dataset"
+                )
+        payload["probe_evaluation"] = rollouts
+    return payload
 
 
 def run_pretraining(config, seed, modality, payload, directory):

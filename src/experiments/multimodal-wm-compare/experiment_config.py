@@ -28,6 +28,30 @@ def world_model_type(config):
     return model_type
 
 
+def probe_horizon(config):
+    """Read the probe rollout length and check that it fits in an episode.
+
+    Args:
+        config: Experiment configuration with probe settings.
+
+    Returns:
+        Number of future steps in each probe rollout.
+
+    Raises:
+        ValueError: The horizon is missing or outside the supported range.
+    """
+    horizon = config.get("world_model", {}).get("probe", {}).get("horizon")
+    frames, _ = observation_layout(config["environment"])
+    if (
+        type(horizon) is not int
+        or not 0 <= horizon <= config["environment"]["max_steps"] - frames + 1
+    ):
+        raise ValueError(
+            "world_model.probe.horizon must be a nonnegative integer that fits after the observation history"
+        )
+    return horizon
+
+
 def stage_directory(config, stage):
     """Resolve a training stage directory for the selected model family."""
     if world_model_type(config) == "jepa":

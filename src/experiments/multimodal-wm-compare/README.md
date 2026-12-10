@@ -53,3 +53,33 @@ Agent figures show the metrics side by side in one row.
 Open `plot_wm_results.ipynb` or `plot_agent_results.ipynb` to show the same
 figures inline. Set `DATA_DIR` in the setup cell to read a different metrics
 stage directory.
+
+## Probe frozen world-model latents
+
+Set the targets, rollout `horizon`, `linear_rank`, and `mlp_hidden_widths` under
+`[world_model.probe]` in `config.toml`. The linear readout uses two affine
+layers with the configured rank between them. The MLP uses ReLU hidden layers.
+Velocity targets need the corresponding `environment.input_*` setting enabled
+in the dataset. Each probe can predict every selected target from any of the
+three world-model modalities.
+
+Run these commands from this experiment directory to probe a pretrained model.
+Use the same generation seed and dataset settings as pretraining. The generator
+adds held-out rollout windows using the pretraining test physics ranges. If you
+increase `horizon` beyond the windows already stored, generate a fresh dataset
+with `--output` and point `pretrain.dataset` to it.
+
+```powershell
+uv run python generate_dataset.py
+uv run python fit_probes.py
+uv run python plot_probe_results.py
+```
+
+The probes fit to both encoded observations in each original training pair.
+Evaluation starts with the encoded initial history at step 0 and applies one
+recorded action to the frozen dynamics per future step. The plots report cart
+and pole velocity MAE and image MSE on pixels scaled to [0, 1]. The weights and
+metrics are saved in `probes/seed-*/<modality>/` under the world-model stage.
+The `probes/` directory also holds `step_mean.png` and `step_seeds.png`. Use
+`--world-model-dir` with the fitting and plotting scripts when the checkpoints
+are in a custom stage directory.

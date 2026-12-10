@@ -24,10 +24,19 @@ vector = { hidden_width = 1024 }
 image = { hidden_width = 32, image_channels = 16 }
 combined = { hidden_width = 32, image_channels = 16 }
 
+[world_model.probe]
+targets = ["cart_vel", "pole_vel", "image"]
+horizon = 10
+linear_rank = 16
+mlp_hidden_widths = [128, 128]
+epochs = 30
+batch_size = 512
+learning_rate = 0.001
+
 [pretrain]
 seeds = [0, 1, 2]
 max_grad_norm = 1.0
-dataset = "outputs/multimodal-wm-compare/dataset.pt"
+dataset = "outputs/multimodal-wm-compare/dataset-probes.pt"
 transitions = 10000
 epochs = 200
 eval_every = 10

@@ -10,47 +10,63 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from experiment_config import environment_settings, validate_ranges
+from experiment_config import environment_settings, probe_horizon, validate_ranges
 
+# isort: split
 from src.common.environments.cartpole.observations import observation_layout
 from src.common.environments.history_stack_wrapper import HistoryStackWrapper
 
 
-def generate(env_settings, count, seed, fixed_params=None):
-    """Sample states and simulate observation histories and one target step.
+def generate(env_settings, count, seed, fixed_params=None, *, horizon=None):
+    """Sample states and simulate one-step pairs or full rollout windows.
 
     Args:
         env_settings: Environment configuration.
         count: Number of pairs to generate.
         seed: Random sampling seed.
         fixed_params: Optional OOD cart mass and hinge damping.
+        horizon: Number of rollout actions. None selects the one-step pair format.
 
     Returns:
-        Observation histories, actions, and next frames as CPU tensors.
+        Initial histories, actions, and target observations as CPU tensors.
     """
     frames, _ = observation_layout(env_settings)
     if count <= 0 or env_settings["max_steps"] < frames:
         raise ValueError(
             "Dataset size must be positive and max_steps must be at least history_frames"
         )
+    if (
+        horizon is not None
+        and not 0 <= horizon <= env_settings["max_steps"] - frames + 1
+    ):
+        raise ValueError("The rollout horizon must fit after the observation history")
     rng = np.random.default_rng(seed)
     env = HistoryStackWrapper(env_settings, images=True, fixed_params=fixed_params)
     vector_space = env.observation_space["vector"]
     image_space = env.observation_space["image"]
+    spaces = {"vector": vector_space, "image": image_space}
     arrays = {
-        "vector": np.empty((count, *vector_space.shape), vector_space.dtype),
-        "image": np.empty((count, *image_space.shape), image_space.dtype),
-        "action": np.empty(count, np.int64),
-        "next_vector": np.empty((count, *vector_space.shape[1:]), vector_space.dtype),
-        "next_image": np.empty((count, *image_space.shape[1:]), image_space.dtype),
+        key: np.empty((count, *space.shape), space.dtype)
+        for key, space in spaces.items()
     }
+    steps = 1 if horizon is None else horizon
+    if horizon is None:
+        arrays["action"] = np.empty(count, np.int64)
+        for key, space in spaces.items():
+            arrays[f"next_{key}"] = np.empty((count, *space.shape[1:]), space.dtype)
+    else:
+        arrays["actions"] = np.empty((count, steps), np.int64)
+        for key, space in spaces.items():
+            arrays[f"target_{key}"] = np.empty(
+                (count, steps + 1, *space.shape[1:]), space.dtype
+            )
     start = perf_counter()
     last_report = start
     print(f"Generating {count:,} samples...", flush=True)
     try:
         for i in range(count):
-            # Reject episodes that end before the target step.
-            while True:
+            # Retry if the episode ends before the last required observation.
+            for _ in range(1000):
                 env.reset(seed=int(rng.integers(2**32)))
                 base = env.unwrapped
                 limits = np.array(
@@ -68,15 +84,32 @@ def generate(env_settings, count, seed, fixed_params=None):
                         break
 
                 else:
-                    break
+                    actions, observations = [], [observation]
+                    for step in range(steps):
+                        action = int(rng.integers(2))
+                        future, _, terminated, truncated, _ = env.step(action)
+                        if (terminated or truncated) and step + 1 < steps:
+                            break
+                        actions.append(action)
+                        observations.append(future)
+                    else:
+                        break
+            else:
+                raise RuntimeError(
+                    f"Could not sample a complete {steps}-step window after 1,000 attempts"
+                )
 
-            # Generate transition state
-            action = int(rng.integers(2))
-            future, _, _, _, _ = env.step(action)
-            for key in ("vector", "image"):
+            # Store the initial history and the latest frame at each target step.
+            for key in spaces:
                 arrays[key][i] = observation[key]
-                arrays[f"next_{key}"][i] = future[key][-1]
-            arrays["action"][i] = action
+                if horizon is None:
+                    arrays[f"next_{key}"][i] = observations[1][key][-1]
+                else:
+                    arrays[f"target_{key}"][i] = [obs[key][-1] for obs in observations]
+            if horizon is None:
+                arrays["action"][i] = actions[0]
+            else:
+                arrays["actions"][i] = actions
             now = perf_counter()
 
             # print info
@@ -112,6 +145,9 @@ def main():
         config["pretrain"]["transitions"] = 32
     torch.set_num_threads(config["run"]["cpu_threads"])
     validate_ranges(config)
+    horizon = (
+        probe_horizon(config) if "probe" in config.get("world_model", {}) else None
+    )
     path = args.output or Path(config["pretrain"]["dataset"])
     if path.exists():
         raise FileExistsError(f"Dataset already exists: {path}")
@@ -125,17 +161,23 @@ def main():
         test_settings, config["pretrain_eval"]["transitions"], args.seed + 1
     )
 
-    # save
+    dataset = {
+        "environment": train_settings,
+        "training": data,
+        "evaluation": evaluation,
+        "evaluation_environment": test_settings,
+    }
+    if horizon is not None:
+        print("Generating held-out probe rollouts...", flush=True)
+        dataset["probe_evaluation"] = generate(
+            test_settings,
+            config["pretrain_eval"]["transitions"],
+            args.seed + 2,
+            horizon=horizon,
+        )
+
     print(f"Saving dataset to {path}...", flush=True)
-    torch.save(
-        {
-            "environment": train_settings,
-            "training": data,
-            "evaluation": evaluation,
-            "evaluation_environment": test_settings,
-        },
-        path,
-    )
+    torch.save(dataset, path)
     print(f"Saved {len(data['action']):,} samples to {path}")
 
 
